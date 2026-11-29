@@ -1,6 +1,8 @@
 //! [security] A table's security declaration against a real server: the SQL
-//! part, the registry and the RLS policies made once; rows as a role's token says - by the
-//! table's owner, not a superuser. A throwaway cluster (common.rs)
+//! part, the registry and the RLS policies made once; rows as a person's claims say - by the
+//! table's owner, not a superuser. A throwaway cluster (common.rs). Since labac:sql:6 the claims are
+//! what the YT extension's yt_session_enter locked into `yt_cluster.labac_subject`: here, a plain
+//! server without the extension, a test sets that setting itself, as the function would
 
 mod common;
 
@@ -28,12 +30,14 @@ const YAML: &str = "database:\n  - schemaName: public\n    tables:\n\
     \x20           - ['1', sales, '10']\n\
     \x20           - ['2', hr, '20']\n";
 
-/// a token labac.enter takes: the ids per kind:action, signed with the key as ytproxy does
-async fn token(c: &tokio_postgres::Client, ids: &str) -> String {
-    c.query_one("SELECT p || '.' || encode(hmac(p::bytea, (SELECT secret FROM labac.key), 'sha256'), 'hex') \
-        FROM (SELECT replace(encode(convert_to('{\"exp\": 9999999999, \"ids\": ' || $1 || '}', 'UTF8'), 'base64'), E'\\n', '') p) x",
-        &[&ids]).await.unwrap().get(0)
+/// [session-lock] a person's claims as yt_session_enter locks them (labac:sql:6): the ids per
+/// kind:action - JSON, nothing signed
+fn claims(ids: &str) -> String {
+    format!("{{\"ids\": {ids}}}")
 }
+
+/// the claims entered for the transaction (`local`) or the session, as the YT extension does it
+const ENTER: &str = "SELECT set_config('yt_cluster.labac_subject', $1, $2)";
 
 async fn deploy(c: &mut tokio_postgres::Client) {
     let y = YamlLoader::load_from_str(YAML).unwrap().remove(0);
@@ -64,36 +68,43 @@ async fn rls_policies_filter_rows_by_the_token() {
     assert!(on && forced);
     let before = oids(&c).await;
     assert_eq!(before.len(), 4);
-    // the key ytserv writes; the second deploy makes nothing again, and puts its rows with FORCE on
-    c.batch_execute("INSERT INTO labac.key (id, secret) VALUES (1, 'k')").await.unwrap();
+    // [session-lock] no key in the database since labac:sql:6 - nothing to sign a subject with, nor to
+    // copy; the second deploy makes nothing again, and puts its rows with FORCE on
+    let keyless: bool = c.query_one("SELECT to_regclass('labac.key') IS NULL", &[]).await.unwrap().get(0);
+    assert!(keyless, "no labac.key");
     deploy(&mut c).await;
     assert_eq!(oids(&c).await, before, "a declaration not changed: its policies stay");
-    let may: bool = c.query_one("SELECT has_function_privilege('sales', 'labac.enter(text)', 'EXECUTE') \
-        AND has_function_privilege('sales', 'labac.enter_session(text)', 'EXECUTE')", &[]).await.unwrap().get(0);
-    assert!(may, "the table's grantee may enter");
+    // the token's doors are gone - the YT extension enters a person - and the policies' claims are open
+    // to the table's grantee
+    let gone: bool = c.query_one("SELECT to_regprocedure('labac.enter(text)') IS NULL \
+        AND to_regprocedure('labac.enter_session(text)') IS NULL AND to_regprocedure('labac.checked(text)') IS NULL", &[]).await.unwrap().get(0);
+    assert!(gone, "no labac.enter, enter_session or checked");
+    let may: bool = c.query_one("SELECT has_function_privilege('sales', 'labac.ids(text, text)', 'EXECUTE') \
+        AND has_function_privilege('sales', 'labac.subject()', 'EXECUTE')", &[]).await.unwrap().get(0);
+    assert!(may, "the table's grantee reads its claims");
 
-    let read = token(&c, "{\"dept:select\": [\"sales\"], \"dept:update\": [\"sales\"]}").await;
+    let read = claims("{\"dept:select\": [\"sales\"], \"dept:update\": [\"sales\"]}");
     let tx = c.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE sales").await.unwrap();
     let n: i64 = tx.query_one("SELECT count(*) FROM orders", &[]).await.unwrap().get(0);
-    assert_eq!(n, 0, "no token: no rows");
-    tx.execute("SELECT labac.enter($1)", &[&read]).await.unwrap();
+    assert_eq!(n, 0, "no subject: no rows");
+    tx.execute(ENTER, &[&read, &true]).await.unwrap();
     let ids: Vec<i32> = tx.query("SELECT id FROM orders ORDER BY id", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
-    assert_eq!(ids, vec![1], "the token's dept only");
+    assert_eq!(ids, vec![1], "the subject's dept only");
     assert_eq!(tx.execute("UPDATE orders SET total = total + 1", &[]).await.unwrap(), 1, "hr's row not reached");
     assert!(tx.execute("UPDATE orders SET deleted_at = now() WHERE id = 1", &[]).await.is_err(), "a soft delete needs its level");
     tx.rollback().await.unwrap();
 
-    let soft = token(&c, "{\"dept:select\": [\"sales\"], \"dept:update\": [\"sales\"], \"dept:soft_delete\": [\"sales\"]}").await;
+    let soft = claims("{\"dept:select\": [\"sales\"], \"dept:update\": [\"sales\"], \"dept:soft_delete\": [\"sales\"]}");
     let tx = c.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE sales").await.unwrap();
-    tx.execute("SELECT labac.enter($1)", &[&soft]).await.unwrap();
+    tx.execute(ENTER, &[&soft, &true]).await.unwrap();
     assert_eq!(tx.execute("UPDATE orders SET deleted_at = now() WHERE id = 1", &[]).await.unwrap(), 1);
     assert_eq!(tx.execute("DELETE FROM orders", &[]).await.unwrap(), 0, "no delete ids");
     tx.rollback().await.unwrap();
     // for the session, as ytproxy enters it on a pooled connection: past the transaction, gone with a reset
     c.batch_execute("SET ROLE sales").await.unwrap();
-    c.execute("SELECT labac.enter_session($1)", &[&read]).await.unwrap();
+    c.execute(ENTER, &[&read, &false]).await.unwrap();
     let n: i64 = c.query_one("SELECT count(*) FROM orders", &[]).await.unwrap().get(0);
     assert_eq!(n, 1, "the session's subject, in a later transaction");
     c.batch_execute("RESET ROLE").await.unwrap();
@@ -102,17 +113,21 @@ async fn rls_policies_filter_rows_by_the_token() {
     let n: i64 = c.query_one("SELECT count(*) FROM orders", &[]).await.unwrap().get(0);
     assert_eq!(n, 0, "reset: no subject");
     c.batch_execute("RESET ROLE").await.unwrap();
-    // [review 2026-11-21] a token made for another role is no subject here
-    let theirs = token(&c, "{\"dept:select\": [\"sales\"]}, \"role\": \"ops\"").await;
-    let mine = token(&c, "{\"dept:select\": [\"sales\"]}, \"role\": \"postgres\"").await;
-    let n: i64 = c.query_one("SELECT count(*) FROM orders WHERE labac.checked($1) IS NULL", &[&theirs]).await.unwrap().get(0);
-    assert_eq!(n, 2, "another role's token does not check");
-    let ok: bool = c.query_one("SELECT labac.checked($1) IS NOT NULL", &[&mine]).await.unwrap().get(0);
-    assert!(ok, "the login's own role");
+    // [review 2026-11-21] another person's claims reach that person's rows only - the role they go
+    // with is the YT extension's lock (yt_session_enter), not the claims'
+    let theirs = claims("{\"dept:select\": [\"hr\"]}");
+    let tx = c.transaction().await.unwrap();
+    tx.batch_execute("SET LOCAL ROLE sales").await.unwrap();
+    tx.execute(ENTER, &[&theirs, &true]).await.unwrap();
+    let ids: Vec<i32> = tx.query("SELECT id FROM orders ORDER BY id", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
+    assert_eq!(ids, vec![2], "another subject's dept: its row, none of sales'");
+    tx.rollback().await.unwrap();
+    // claims that are no JSON object are refused, not read as none
     let forged = format!("{}0", &read[..read.len() - 1]);
     let tx = c.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE sales").await.unwrap();
-    assert!(tx.execute("SELECT labac.enter($1)", &[&forged]).await.is_err(), "a token not signed with the key");
+    tx.execute(ENTER, &[&forged, &true]).await.unwrap();
+    assert!(tx.query("SELECT count(*) FROM orders", &[]).await.is_err(), "claims cut short");
 }
 
 
@@ -161,13 +176,13 @@ const PATHS: &str = "database:\n  - schemaName: public\n    tables:\n\
     \x20           - ['200', '2']\n\
     \x20           - ['300', '2']\n";
 
-/// as role sales with a token of `ids`: the order items and documents it sees, and whether moving
+/// as role sales with the claims of `ids`: the order items and documents it sees, and whether moving
 /// item 10 to the hr order is refused
 async fn rows(c: &mut tokio_postgres::Client, ids: &str) -> (Vec<i32>, Vec<i32>, bool) {
-    let t = token(c, ids).await;
+    let t = claims(ids);
     let tx = c.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE sales").await.unwrap();
-    tx.execute("SELECT labac.enter($1)", &[&t]).await.unwrap();
+    tx.execute(ENTER, &[&t, &true]).await.unwrap();
     let items: Vec<i32> = tx.query("SELECT id FROM order_items ORDER BY id", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
     let docs: Vec<i32> = tx.query("SELECT id FROM documents ORDER BY id", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
     let moved = tx.execute("UPDATE order_items SET order_id = 2 WHERE id = 10", &[]).await;
@@ -186,7 +201,9 @@ async fn rows_follow_a_path_and_the_alias_is_a_name() {
     tx.batch_execute("SET ROLE app").await.unwrap();
     migrate(y, &mut tx, None, "paths.yaml", &mode(SecurityMode::Rls)).await.unwrap();
     tx.commit().await.unwrap();
-    c.batch_execute("INSERT INTO labac.key (id, secret) VALUES (1, 'k')").await.unwrap();
+    // [session-lock] no key to write since labac:sql:6
+    let keyless: bool = c.query_one("SELECT to_regclass('labac.key') IS NULL", &[]).await.unwrap().get(0);
+    assert!(keyless, "no labac.key");
     let reg: Vec<(String, String, String, String)> = c.query("SELECT table_name, column_name, kind, endpoint FROM labac.tables ORDER BY 1", &[]).await
         .unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect();
     assert_eq!(reg, vec![
@@ -454,7 +471,8 @@ async fn a_registry_of_an_older_version() {
     run(&mut c, &orders("department"), &files).await.unwrap();
     run(&mut c, items, &files).await.unwrap();
     assert_eq!(policy_alias(&c, "order_items").await, "department");
-    let age = "COMMENT ON FUNCTION labac.checked(text) IS 'labac:sql:3'; UPDATE labac.tables SET endpoint = NULL";
+    // the version is labac.ids' comment since labac:sql:6 (labac.checked is gone)
+    let age = "COMMENT ON FUNCTION labac.ids(text, text) IS 'labac:sql:3'; UPDATE labac.tables SET endpoint = NULL";
     // as an older version left it
     c.batch_execute(age).await.unwrap();
     run(&mut c, items, &files).await.expect("the items' file alone, on the older registry");
@@ -485,19 +503,18 @@ async fn a_registry_of_an_older_version() {
     assert_eq!((policy_alias(&c, "order_items").await.as_str(), policy_alias(&c, "orders").await.as_str()), ("unit", "unit"));
 }
 
-/// a token labac.enter takes, of the body given (its `exp` added): ids, the pairs open to any id, levels
+/// the claims of the body given: ids, the pairs open to any id, levels
 async fn token_of(c: &tokio_postgres::Client, body: &str) -> String {
+    // [session-lock] the claims themselves (labac:sql:6): nothing signs them
     c.batch_execute("RESET ROLE").await.unwrap();
-    let text = format!("{{\"exp\": 9999999999, {body}}}");
-    c.query_one("SELECT p || '.' || encode(hmac(p::bytea, (SELECT secret FROM labac.key), 'sha256'), 'hex') \
-        FROM (SELECT replace(encode(convert_to($1, 'UTF8'), 'base64'), E'\\n', '') p) x", &[&text]).await.unwrap().get(0)
+    format!("{{{body}}}")
 }
 
 /// the ids `sql` gives the role sales under `token`, in order
 async fn seen(c: &mut tokio_postgres::Client, token: &str, sql: &str) -> Vec<i32> {
     let tx = c.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE sales").await.unwrap();
-    tx.query("SELECT labac.enter($1)", &[&token]).await.unwrap();
+    tx.query(ENTER, &[&token, &true]).await.unwrap();
     tx.query(sql, &[]).await.unwrap().iter().map(|r| r.get::<_, i32>(0)).collect()
 }
 
@@ -505,7 +522,7 @@ async fn seen(c: &mut tokio_postgres::Client, token: &str, sql: &str) -> Vec<i32
 async fn may(c: &mut tokio_postgres::Client, token: &str, sql: &str) -> bool {
     let tx = c.transaction().await.unwrap();
     tx.batch_execute("SET LOCAL ROLE sales").await.unwrap();
-    tx.query("SELECT labac.enter($1)", &[&token]).await.unwrap();
+    tx.query(ENTER, &[&token, &true]).await.unwrap();
     tx.execute(sql, &[]).await.map(|n| n > 0).unwrap_or(false)
 }
 
@@ -568,7 +585,9 @@ async fn rows_by_the_users_level() {
     assert_eq!(made.len(), 12);
     run(&mut c, LEVELS, &mode(SecurityMode::Rls)).await.unwrap();
     assert_eq!(all_policies(&c).await, made, "the same policies, not new ones");
-    c.batch_execute("RESET ROLE; INSERT INTO labac.key (id, secret) VALUES (1, 'k'); \
+    let keyless: bool = c.query_one("SELECT to_regclass('labac.key') IS NULL", &[]).await.unwrap().get(0);
+    assert!(keyless, "no labac.key since labac:sql:6");
+    c.batch_execute("RESET ROLE; \
         INSERT INTO projects VALUES (1, 'sales', 1), (2, 'sales', 3), (3, 'hr', 2), (4, 'hr', 6), (5, 'sales', NULL); \
         INSERT INTO docs VALUES (10, 1, 1), (20, 2, 1), (30, 1, 4), (40, NULL, 1), (50, 5, NULL), (60, 3, 1); \
         INSERT INTO notices VALUES (1, 1), (2, 4), (3, NULL)").await.unwrap();
