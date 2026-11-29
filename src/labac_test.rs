@@ -69,7 +69,7 @@ fn the_sql_is_what_the_database_lacks() {
     let fresh = d.sql("app", "orders", &orders(&d), &Have { enter_missing: vec!["sales".into()], ..Default::default() }, false);
     assert!(fresh.starts_with(&format!("SET LOCAL standard_conforming_strings = on;\n{SQL}")), "the SQL part first");
     for want in ["INSERT INTO labac.tables", "'app', 'orders', 'dept', 'dept', 'deleted_at', true, 'app.orders.dept'",
-                 "GRANT EXECUTE ON FUNCTION labac.enter(text), labac.enter_session(text) TO sales;", "ALTER TABLE app.orders ENABLE ROW LEVEL SECURITY;",
+                 "ALTER TABLE app.orders ENABLE ROW LEVEL SECURITY;",
                  "ALTER TABLE app.orders FORCE ROW LEVEL SECURITY;",
                  "CREATE POLICY labac_select ON app.orders FOR SELECT USING ((labac.any_id('dept', 'select') OR (orders.dept)::text = ANY (labac.ids('dept', 'select'))));",
                  "FOR INSERT WITH CHECK ((labac.any_id('dept', 'insert') OR (orders.dept)::text = ANY (labac.ids('dept', 'insert'))))",
@@ -134,7 +134,10 @@ fn a_changed_mark_and_rls_off() {
         soft_delete: Some("deleted_at".into()), rls: false, endpoint: Some("app.orders.dept".into()) };
     let never = decl(false).sql("app", "orders", &orders(&decl(false)), &Have { installed: true, registered: Some(lsr_row), enabled: true, ..Default::default() }, false);
     assert_eq!(never, "", "no labac policy ever: nothing to take away");
-    assert!(SQL.contains(&format!("IS '{SQL_VERSION}'")) && SQL.contains("session_user") && SQL.contains("endpoint text"));
+    assert!(SQL.contains(&format!("IS '{SQL_VERSION}'")) && SQL.contains("endpoint text"));
+    // [session-lock] labac:sql:6: the claims the YT extension locked, no key, no token functions
+    assert!(SQL.contains("current_setting('yt_cluster.labac_subject', true)") && SQL.contains("DROP TABLE IF EXISTS labac.key"));
+    assert!(!SQL.contains("labac.key (") && !SQL.contains("hmac(") && !SQL.contains("FUNCTION labac.enter"), "no key, no token"); 
 }
 
 /// a catalog with `public.orders`, `public.folders` and `public.items`, keyed by `id`
@@ -735,3 +738,67 @@ fn a_declaration_is_written_as_it_is_read() {
     assert_eq!(serde_json::to_value(&from).unwrap()["schemaPath"], serde_json::json!({ "dml": ["public.docs.project_id", "public.projects.dept"],
         "review": ["review_level"], "sal": ["public.docs.project_id", "public.projects.sal"] }));
 }
+
+/// [session-lock] labac:sql:6 grants a table's roles nothing: there is no labac.enter to grant
+#[test]
+fn no_role_is_granted_an_enter_function() {
+    let d = decl(true);
+    let fresh = d.sql("app", "orders", &orders(&d), &Have { enter_missing: vec!["sales".into()], ..Default::default() }, false);
+    assert!(!fresh.contains("GRANT EXECUTE ON FUNCTION labac."), "{fresh}");
+    assert!(fresh.contains("CREATE POLICY labac_select ON app.orders"), "the policies still made");
+}
+
+
+/// [colenc] an encrypted column: bytea whatever its type says, its version column made, its envelope
+/// CHECK made when missing; with a label admin, the other grantees' UPDATE by column - the labels' the
+/// admin's alone (yt-cluster secrets.md R1)
+#[test]
+fn an_encrypted_column_and_the_label_admin() {
+    let y = yaml_rust2::YamlLoader::load_from_str(r#"
+columns:
+  - column: { name: id, type: bigint, constraint: { primaryKey: true } }
+  - column: { name: dept, type: text }
+  - column: { name: address, type: jsonb, encrypted: { versionColumn: address_ver } }
+  - column: { name: note, type: text, encrypted: true }
+grant:
+  - update: app
+  - all: owner_role
+  - select: report
+labelAdmin: ytp_admin
+security:
+  schemaPath: [public.person.dept]
+"#).unwrap();
+    let t = crate::table::Table::new(&y[0], "person", None).unwrap();
+    let col = |n: &str| t.columns.list.iter().find(|c| c.name == n).unwrap().clone();
+    assert_eq!(col("address").column_type, "bytea");
+    assert_eq!(col("note").column_type, "bytea");
+    assert_eq!(col("address").encrypted.unwrap().version_column.as_deref(), Some("address_ver"));
+    assert_eq!(col("address_ver").column_type, "varchar(255)");
+    assert_eq!(t.label_columns(), vec!["dept".to_string()]);
+    let g = t.label_guarded();
+    assert!(g.contains("app") && g.contains("owner_role") && !g.contains("ytp_admin") && !g.contains("report"));
+    let sql = t.encryption_sql("public");
+    assert!(sql.contains("ADD CONSTRAINT person_address_envelope CHECK (address IS NULL OR CASE WHEN octet_length(address) >= 34 AND substring(address from 1 for 4) = decode('59544531', 'hex')"), "{sql}");
+    assert!(sql.contains("octet_length(address) >= 33 + get_byte(address, 4) ELSE false END) NOT VALID"), "the envelope's shape: {sql}");
+    assert!(sql.contains("REVOKE UPDATE ON public.person FROM app;\nGRANT UPDATE"), "the table's UPDATE goes first: {sql}");
+    assert!(sql.contains("conname = 'person_note_envelope'"), "{sql}");
+    assert!(sql.contains("GRANT UPDATE (id, address, note, address_ver) ON public.person TO app;"), "{sql}");
+    assert!(sql.contains("GRANT UPDATE (dept) ON public.person TO ytp_admin;"), "{sql}");
+    // the table's UPDATE is not granted to a guarded grantee
+    let opt = crate::MigrationOptions::default();
+    let grants = crate::grant::GrantBuilder::new(&t.grant, "person").column_update(g)
+        .generate_sql("public", &mut crate::loader::InfoSchemaType::new(), &opt).unwrap();
+    assert!(!grants.contains("UPDATE ON public.person TO app") && grants.contains("GRANT SELECT ON public.person TO report"), "{grants}");
+    assert!(!grants.contains(", UPDATE ON public.person TO owner_role"), "{grants}");
+}
+
+/// [colenc] review 2026-11-26: a table's name with a quote stays inside its literal
+#[test]
+fn an_encrypted_tables_name_is_quoted_in_its_literal() {
+    let y = yaml_rust2::YamlLoader::load_from_str("columns:\n  - column: { name: id, type: bigint, constraint: { primaryKey: true } }\n  - column: { name: note, type: text, encrypted: true }\n").unwrap();
+    let mut t = crate::table::Table::new(&y[0], "pe'rson", None).unwrap();
+    t.table_name = "pe'rson".to_string();
+    let sql = t.encryption_sql("public");
+    assert!(sql.contains("conrelid = 'public.\"pe''rson\"'::regclass"), "{sql}");
+}
+

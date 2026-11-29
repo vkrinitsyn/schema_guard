@@ -365,7 +365,7 @@ only. The tests under `tests/` that need PostgreSQL carry `required-features = [
 
 ## State on 2026-11-21
 
-- 2.5.0, uncommitted, not published: a table's `security: {schemaPath, alias, softDelete}`
+- 2.5.0, published 2026-11-22: a table's `security: {schemaPath, alias, softDelete}`
   (`src/security.rs`, owner 2026-11-21 and 22; the key was `labac`, the alias `kind`, before).
   - `schemaPath` is a list of `schema.table.column` steps: one column, or the join hops (each by the next
     table's one-column primary key). `alias` is a name only - the user's attribute - said once by the table

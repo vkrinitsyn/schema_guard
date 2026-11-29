@@ -24,11 +24,13 @@
 //!   key the YAML declares on a hop's column points at the next step's table, and the aliases are
 //!   unique - an alias names one entity, an entity has one alias (the children of one template
 //!   count as one). `Lsr(false)` leaves them out: sge, which reads several files.
-//! - **The SQL part** ([`SQL`]): schema `labac`, its key (`labac.key`, never in the YAML: ytserv
-//!   writes it), `labac.checked` / `labac.enter` / `labac.enter_session` / `labac.ids` - a token
-//!   ytproxy signed with the key and the ids it carries per alias and action - and the registry of
-//!   the covered tables (`labac.tables`: the path, the alias, the endpoint). Installed before the
-//!   first policy, and again when the database has another version of it ([`SQL_VERSION`]).
+//! - **The SQL part** ([`SQL`]): schema `labac`, `labac.subject` / `labac.ids` / `labac.level` /
+//!   `labac.any_id` - the claims of the person a connection is entered for (the YT extension's
+//!   `yt_session_enter`, which alone writes `yt_cluster.labac_subject`, locked until ytproxy leaves)
+//!   and the ids they carry per alias and action - and the registry of the covered tables
+//!   (`labac.tables`: the path, the alias, the endpoint). No key and no token since labac:sql:6
+//!   (yt-cluster secrets.md V1): a database deployed before loses its `labac.key`. Installed before
+//!   the first policy, and again when the database has another version of it ([`SQL_VERSION`]).
 //!   signon's `labac::SQL` is this one.
 //! - **The deploy** ([`deploy_all`], a table's [`deploy`]) runs after every table of the file
 //!   exists, the defining declarations first - by `migrate_plan`, or by a caller that steps through
@@ -62,81 +64,38 @@ use crate::utils::OrderedHashMap;
 
 /// [security] The SQL part: schema `labac`, the key table, the token check, the ids and the registry
 pub const SQL: &str = r#"
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE SCHEMA IF NOT EXISTS labac;
-CREATE TABLE IF NOT EXISTS labac.key (id int PRIMARY KEY DEFAULT 1 CHECK (id = 1), secret bytea NOT NULL);
-REVOKE ALL ON labac.key FROM PUBLIC;
--- [review 2026-11-21] a token's body when it is one ytproxy signed and not expired, else NULL:
--- the signatures compared as HMACs of themselves, so the compare leaks nothing of the real one
-CREATE OR REPLACE FUNCTION labac.checked(token text) RETURNS jsonb
-    LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $labac$
-DECLARE
-    payload text := split_part(token, '.', 1);
-    sig     text := split_part(token, '.', 2);
-    k       bytea;
-    body    jsonb;
-BEGIN
-    SELECT secret INTO k FROM labac.key WHERE id = 1;
-    IF k IS NULL OR payload = '' OR sig = ''
-        OR hmac(encode(hmac(payload::bytea, k, 'sha256'), 'hex')::bytea, k, 'sha256') <> hmac(sig::bytea, k, 'sha256') THEN
-        RETURN NULL;
-    END IF;
-    body := convert_from(decode(payload, 'base64'), 'UTF8')::jsonb;
-    IF jsonb_typeof(body -> 'exp') IS DISTINCT FROM 'number' OR (body ->> 'exp')::numeric < extract(epoch from now()) THEN
-        RETURN NULL;
-    END IF;
-    -- [review 2026-11-21] a token made for a role is the token of that login only: copied to another
-    -- role's session (SET labac.subject needs no grant) it is no subject
-    IF body ? 'role' AND body ->> 'role' IS DISTINCT FROM session_user::text THEN
-        RETURN NULL;
-    END IF;
-    RETURN body;
-EXCEPTION WHEN OTHERS THEN
-    RETURN NULL;
-END
+-- [session-lock] labac:sql:6 (yt-cluster secrets.md P3a): no key and no token. ytproxy enters a
+-- connection for a person with the YT extension's yt_session_enter(role, claims) - the role as
+-- SET ROLE sets it, the claims into yt_cluster.labac_subject, which only that function writes - and
+-- both stay locked until it leaves. The policies read the claims; nothing signs them.
+-- the person's claims as entered: a JSON object, or NULL - no person, no row
+CREATE OR REPLACE FUNCTION labac.subject() RETURNS jsonb
+    LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $labac$
+    SELECT nullif(current_setting('yt_cluster.labac_subject', true), '')::jsonb
 $labac$;
-REVOKE ALL ON FUNCTION labac.checked(text) FROM PUBLIC;
--- the token checked and held for the transaction - its signed text, which labac.ids checks
--- again: a value a session sets with set_config itself is no subject
-CREATE OR REPLACE FUNCTION labac.enter(token text) RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $labac$
-BEGIN
-    IF labac.checked(token) IS NULL THEN
-        RAISE EXCEPTION 'labac: a token ytproxy did not sign, or an expired one' USING ERRCODE = '28000';
-    END IF;
-    PERFORM set_config('labac.subject', token, true);
-END
-$labac$;
-REVOKE ALL ON FUNCTION labac.enter(text) FROM PUBLIC;
 CREATE OR REPLACE FUNCTION labac.ids(kind text, action text) RETURNS text[]
-    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $labac$
-    SELECT coalesce(ARRAY(SELECT jsonb_array_elements_text(
-        labac.checked(coalesce(current_setting('labac.subject', true), '')) -> 'ids' -> (kind || ':' || action))), '{}')
+    LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $labac$
+    SELECT coalesce(ARRAY(SELECT jsonb_array_elements_text(labac.subject() -> 'ids' -> (kind || ':' || action))), '{}')
 $labac$;
--- [levels] the level of a name the entered token holds - the user's security access level (sal) or
+-- [levels] the level of a name the person holds - the user's security access level (sal) or
 -- another named one; none: 0, which reaches no row
 CREATE OR REPLACE FUNCTION labac.level(name text) RETURNS int
-    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $labac$
-    SELECT coalesce((labac.checked(coalesce(current_setting('labac.subject', true), '')) -> 'levels' ->> name)::int, 0)
+    LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $labac$
+    SELECT coalesce((labac.subject() -> 'levels' ->> name)::int, 0)
 $labac$;
--- [levels] whether the token gives the action on every resource of a kind, whatever its id: said
+-- [levels] whether the person has the action on every resource of a kind, whatever its id: said
 -- apart from the ids, never as one of them
 CREATE OR REPLACE FUNCTION labac.any_id(kind text, action text) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $labac$
-    SELECT coalesce(labac.checked(coalesce(current_setting('labac.subject', true), '')) -> 'any' ? (kind || ':' || action), false)
+    LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $labac$
+    SELECT coalesce(labac.subject() -> 'any' ? (kind || ':' || action), false)
 $labac$;
--- [labac] the token held for the session: ytproxy enters it as it hands a pooled connection to a
--- session, and the connection is reset (DISCARD ALL) before another session gets it
-CREATE OR REPLACE FUNCTION labac.enter_session(token text) RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $labac$
-BEGIN
-    IF labac.checked(token) IS NULL THEN
-        RAISE EXCEPTION 'labac: a token ytproxy did not sign, or an expired one' USING ERRCODE = '28000';
-    END IF;
-    PERFORM set_config('labac.subject', token, false);
-END
-$labac$;
-REVOKE ALL ON FUNCTION labac.enter_session(text) FROM PUBLIC;
+-- [session-lock] what labac:sql:5 and before had: the token functions and the key, which sat plain
+-- in every database (secrets.md V1) - gone
+DROP FUNCTION IF EXISTS labac.enter_session(text);
+DROP FUNCTION IF EXISTS labac.enter(text);
+DROP FUNCTION IF EXISTS labac.checked(text);
+DROP TABLE IF EXISTS labac.key;
 -- [labac] the tables labac covers, as schema_guard declared them: what ytproxy and ytserv read
 -- (column_name: the schemaPath, its steps joined by |; kind: the alias)
 CREATE TABLE IF NOT EXISTS labac.tables (
@@ -156,19 +115,19 @@ ALTER TABLE labac.tables ADD COLUMN IF NOT EXISTS endpoint text;
 ALTER TABLE labac.tables ADD COLUMN IF NOT EXISTS levels text;
 REVOKE ALL ON labac.tables FROM PUBLIC;
 GRANT SELECT ON labac.tables TO PUBLIC;
--- a policy calls labac.ids as the querying role: the schema is open to every role, its key is not
+-- a policy calls labac.ids as the querying role: the schema is open to every role
 GRANT USAGE ON SCHEMA labac TO PUBLIC;
 -- [review 2026-11-21] the version of this SQL: a database with an older one gets it again
-COMMENT ON FUNCTION labac.checked(text) IS 'labac:sql:5';
+COMMENT ON FUNCTION labac.ids(text, text) IS 'labac:sql:6';
 "#;
 
 /// the version of the declaration a policy's comment says: a change of how policies are made
 /// makes them again
 const SIGNATURE: &str = "labac:v6";
 
-/// [review 2026-11-21] the version of [`SQL`] its `labac.checked` carries as its comment: an
-/// older one is installed again
-pub const SQL_VERSION: &str = "labac:sql:5";
+/// [review 2026-11-21] the version of [`SQL`] its `labac.ids` carries as its comment: an older
+/// one is installed again (labac:sql:6 - no key, no token: the YT extension's session lock)
+pub const SQL_VERSION: &str = "labac:sql:6";
 
 /// the actions a policy is made for, and the policy's name
 const POLICIES: &[(&str, &str)] = &[("select", "labac_select"), ("insert", "labac_insert"), ("update", "labac_update"),
@@ -375,7 +334,8 @@ pub struct Have {
     pub policies: HashMap<String, String>,
     /// [review 2026-11-21] the table's other policies, not labac's: row-level security stays on for them
     pub others: usize,
-    /// the roles of the table's grants that may not run labac.enter yet
+    /// labac:sql:5's: the roles that could not run labac.enter yet - nothing since labac:sql:6
+    /// (no enter function of labac's own), kept for the callers that set it
     pub enter_missing: Vec<String>,
 }
 
@@ -800,9 +760,9 @@ impl Security {
                 self.soft_delete.as_ref().map(|s| format!("'{}'", lit(s))).unwrap_or_else(|| "NULL".into()), self.rls, lit(&endpoint),
                 levels_text(self.levels()).map(|l| format!("'{}'", lit(&l))).unwrap_or_else(|| "NULL".into())));
         }
-        for role in &have.enter_missing {
-            sql.push_str(&format!("GRANT EXECUTE ON FUNCTION labac.enter(text), labac.enter_session(text) TO {role};\n"));
-        }
+        // [session-lock] labac:sql:6 has no labac.enter to grant: ytproxy's login is granted
+        // the YT extension's yt_session_enter once, by its operator
+        let _ = &have.enter_missing;
         let t = format!("{schema}.{table}");
         if !self.rls {
             // [review 2026-11-21] not rls (the lsr mode): labac's policies go, and row-level security
@@ -1087,8 +1047,7 @@ pub async fn have(db: &mut tokio_postgres::Transaction<'_>, schema: &str, table:
     -> Result<Have, tokio_postgres::Error> {
     let mut h = Have::default();
     let r = db.query_one("SELECT to_regprocedure('labac.ids(text,text)') IS NOT NULL AND to_regclass('labac.tables') IS NOT NULL \
-        AND to_regprocedure('labac.enter(text)') IS NOT NULL AND to_regprocedure('labac.enter_session(text)') IS NOT NULL \
-        AND obj_description(to_regprocedure('labac.checked(text)'), 'pg_proc') IS NOT DISTINCT FROM $1", &[&SQL_VERSION]).await?;
+        AND obj_description(to_regprocedure('labac.ids(text,text)'), 'pg_proc') IS NOT DISTINCT FROM $1", &[&SQL_VERSION]).await?;
     h.installed = r.get(0);
     let name = format!("{schema}.{table}");
     if h.installed {
@@ -1097,14 +1056,9 @@ pub async fn have(db: &mut tokio_postgres::Transaction<'_>, schema: &str, table:
             let text: String = r.get(0);
             h.registered = serde_json::from_str::<serde_json::Value>(&text).ok().as_ref().and_then(from_registry);
         }
-        let rows = db.query("SELECT r FROM unnest($1::text[]) r WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) \
-            AND NOT (has_function_privilege(r, 'labac.enter(text)', 'EXECUTE') AND has_function_privilege(r, 'labac.enter_session(text)', 'EXECUTE'))",
-            &[&roles]).await?;
-        h.enter_missing = rows.iter().map(|r| r.get(0)).collect();
-    } else {
-        let rows = db.query("SELECT r FROM unnest($1::text[]) r WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r)", &[&roles]).await?;
-        h.enter_missing = rows.iter().map(|r| r.get(0)).collect();
     }
+    // [session-lock] labac:sql:6 grants nothing per role: no enter function of its own
+    let _ = roles;
     if let Some(r) = db.query_opt("SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)", &[&name]).await? {
         h.enabled = r.get(0);
         h.forced = r.get(1);

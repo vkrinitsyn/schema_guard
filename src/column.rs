@@ -27,9 +27,25 @@ impl Default for Column {
             sql: "".to_string(),
             index: None,
             partition_by: None,
+            encrypted: None,
         }
     }
 }
+
+/// [colenc] An encrypted column (yt-cluster secrets.md, transparent DB column encryption): ytproxy
+/// seals its values before they reach the database and opens them for the members of a labac group
+/// that names it. The database holds envelopes only: the column is `bytea` whatever its `type`
+/// says, and a CHECK refuses a value that is no envelope - a plain value written past ytproxy.
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+pub struct Encrypted {
+    /// a column holding each row's key name, for a rotation; made `varchar(255)` when the table
+    /// does not declare it
+    #[serde(rename = "versionColumn", skip_serializing_if = "Option::is_none")]
+    pub version_column: Option<String>,
+}
+
+/// [colenc] the first bytes of an envelope (ytproxy colenc/envelope.rs): `YTE1`
+pub const ENVELOPE_HEX: &str = "59544531";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Column {
@@ -50,6 +66,9 @@ pub struct Column {
     /// Partitioning method: RANGE, LIST, or HASH
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partition_by: Option<String>,
+    /// [colenc] `encrypted: true`, or `encrypted: {versionColumn: ...}`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<Encrypted>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -151,6 +170,14 @@ impl Column {
             Index::new(index) // index: { ... } returns Some only if name is set
         };
 
+        // [colenc] an encrypted column: `true`, or its options
+        let encrypted = match &input["encrypted"] {
+            Yaml::Boolean(true) => Some(Encrypted::default()),
+            e @ Yaml::Hash(_) => Some(Encrypted {
+                version_column: Some(crate::utils::safe_sql_name(crate::utils::as_str_esc(e, "versionColumn"))).filter(|v| !v.is_empty()),
+            }),
+            _ => None,
+        };
         let partition_by_val = crate::utils::as_str_esc(input, "partition_by");
         let partition_by = if partition_by_val.is_empty() {
             None
@@ -160,7 +187,8 @@ impl Column {
 
         Column {
             name: crate::utils::safe_sql_name(crate::utils::as_str_esc(input, "name")),
-            column_type: crate::utils::as_str_esc(input, "type"),
+            // [colenc] an envelope is bytea, whatever the plain value's type is
+            column_type: if encrypted.is_some() { "bytea".to_string() } else { crate::utils::as_str_esc(input, "type") },
             default_value: input["defaultValue"].as_str().map(|s| crate::utils::as_esc(s)),
             // [2.3.1] whole, as a table's is: a description is no SQL - it goes into the COMMENT as one
             // literal (table.rs sql_literal), so a `--` in it is text, not the start of a comment
@@ -169,6 +197,7 @@ impl Column {
             constraint,
             index,
             partition_by,
+            encrypted,
         }
     }
 
@@ -192,6 +221,7 @@ impl Column {
             constraint,
             index: None,
             partition_by: None,
+            encrypted: None,
         }
     }
 

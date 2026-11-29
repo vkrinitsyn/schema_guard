@@ -150,6 +150,15 @@ schema:
         partition_by:
           # partitioning method: RANGE, LIST, HASH - please use pg_partman for more complex partitioning strategies
           type: string
+        encrypted:
+          # [colenc] ytproxy seals the column's values (yt-cluster secrets.md): the column is bytea, a CHECK refuses
+          # a value that is no envelope; versionColumn names a column of each row's key name, made when not declared
+          oneOf:
+            - type: boolean
+            - type: object
+              items:
+                versionColumn:
+                  type: string
         pg_partman:
           type: object
           items:
@@ -235,6 +244,10 @@ schema:
           type: array
           items:
             $ref: grant
+        labelAdmin:
+          # [colenc] the role that alone updates the row's labels (the first column of each security path): the
+          # other grantees' UPDATE is granted on the other columns
+          type: string
         security:
           # [security] row access by the user's attribute: schemaPath (schema.table.column steps: a column of the
           # table, or the join hops to one), alias (the attribute's name, said once by the table that defines the

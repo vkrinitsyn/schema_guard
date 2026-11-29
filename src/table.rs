@@ -61,6 +61,12 @@ pub struct Table {
     /// was `labac` before): see [`crate::security`]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub security: Option<crate::security::Security>,
+
+    /// [colenc] the role that alone updates the row's labels - the security declaration's label
+    /// columns, the first column of each of its paths (yt-cluster secrets.md R1): every other grantee's
+    /// UPDATE is granted on the other columns only
+    #[serde(rename = "labelAdmin", skip_serializing_if = "String::is_empty")]
+    pub label_admin: String,
 }
 
 
@@ -180,7 +186,86 @@ impl Default for Table {
             is_template: None,
             use_templates: vec![],
             security: None,
+            label_admin: "".to_string(),
         }
+    }
+}
+
+/// [colenc] an identifier as a statement writes it: quoted where it must be
+fn colenc_ident(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && !s.starts_with(|c: char| c.is_ascii_digit()) {
+        s.to_string()
+    } else {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    }
+}
+
+impl Table {
+    /// [colenc] the label columns: the first column of each path of its security declaration
+    pub fn label_columns(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(sec) = &self.security {
+            for p in sec.schema_path.values() {
+                if let Some(first) = p.first() {
+                    let c = first.rsplit('.').next().unwrap_or(first).trim().to_string();
+                    if !c.is_empty() && !out.contains(&c) {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// [colenc] the grantees whose UPDATE is granted by column - every one but the label admin -
+    /// when a label admin is named and the table has labels
+    pub fn label_guarded(&self) -> std::collections::HashSet<String> {
+        if self.label_admin.is_empty() || self.label_columns().is_empty() {
+            return Default::default();
+        }
+        self.grant.iter().flat_map(|g| [g.update.clone(), g.all.clone()]).filter(|g| !g.is_empty() && *g != self.label_admin).collect()
+    }
+
+    /// [colenc] what an encrypted column and the label admin need, each run (each statement makes or
+    /// grants only what is not there): a CHECK that a value is an envelope, made when missing - NOT
+    /// VALID, so a column of plain values to encrypt in place takes it before its apply job, which
+    /// validates it at its end; the
+    /// other grantees' UPDATE on the columns but the labels; the label admin's UPDATE on the labels
+    pub fn encryption_sql(&self, schema: &str) -> String {
+        let mut out = String::new();
+        let t = format!("{}.{}", colenc_ident(schema), colenc_ident(&self.table_name));
+        // review 2026-11-26: the table's name inside the regclass literal with its quotes doubled
+        let t_lit = t.replace('\'', "''");
+        for c in self.columns.list.iter().filter(|c| c.encrypted.is_some()) {
+            let name = format!("{}_{}_envelope", self.table_name, c.name);
+            let name: String = name.chars().take(63).collect();
+            let col = colenc_ident(&c.name);
+            // review 2026-11-26: an envelope's whole shape, not its first bytes alone - its key name's
+            // length, and room for the nonce and the tag (authenticity is the AEAD's, ytproxy's)
+            out.push_str(&format!(
+                "DO $sg_colenc$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = '{t_lit}'::regclass AND conname = '{n}') THEN \
+                 ALTER TABLE {t} ADD CONSTRAINT {q} CHECK ({col} IS NULL OR CASE WHEN octet_length({col}) >= 34 AND substring({col} from 1 for 4) = decode('{hex}', 'hex') \
+                 THEN get_byte({col}, 4) > 0 AND octet_length({col}) >= 33 + get_byte({col}, 4) ELSE false END) NOT VALID; END IF; END $sg_colenc$;\n",
+                n = name.replace('\'', "''"), q = colenc_ident(&name), hex = crate::column::ENVELOPE_HEX));
+        }
+        let guarded = self.label_guarded();
+        if !guarded.is_empty() {
+            let labels = self.label_columns();
+            let others: Vec<String> = self.columns.list.iter().map(|c| c.name.clone()).filter(|c| !labels.contains(c)).map(|c| colenc_ident(&c)).collect();
+            let mut g: Vec<&String> = guarded.iter().collect();
+            g.sort();
+            for grantee in g {
+                // review 2026-11-26 (R1): the table's UPDATE goes each run, whatever the deploy's
+                // with_revoke - a grant left on the table would keep the labels writable
+                out.push_str(&format!("REVOKE UPDATE ON {t} FROM {};\n", colenc_ident(grantee)));
+                if !others.is_empty() {
+                    out.push_str(&format!("GRANT UPDATE ({}) ON {t} TO {};\n", others.join(", "), colenc_ident(grantee)));
+                }
+            }
+            let l: Vec<String> = labels.iter().map(|c| colenc_ident(c)).collect();
+            out.push_str(&format!("GRANT UPDATE ({}) ON {t} TO {};\n", l.join(", "), colenc_ident(&self.label_admin)));
+        }
+        out
     }
 }
 
@@ -206,6 +291,13 @@ impl Table {
                     }
                     i += 1;
                 }
+            }
+        }
+        // [colenc] an encrypted column's version column, made when the table does not declare it
+        let versions: Vec<String> = columns.list.iter().filter_map(|c| c.encrypted.as_ref().and_then(|e| e.version_column.clone())).collect();
+        for v in versions {
+            if !columns.list.iter().any(|c| c.name == v) {
+                let _ = columns.append(Column::newt(&v, "varchar(255)", false, true));
             }
         }
         let mut triggers = OrderedHashMap::new();
@@ -291,6 +383,7 @@ impl Table {
             is_template,
             use_templates,
             security,
+            label_admin: crate::utils::safe_sql_name(crate::utils::as_str_esc(input, "labelAdmin")),
         })
     }
 
@@ -781,8 +874,10 @@ impl Table {
         let indexes_sql = index_builder.generate_sql(schema, &self.table_name, dbc, opt)?;
 
         // Generate GRANT/REVOKE statements for grants defined in YAML
-        let grant_builder = crate::grant::GrantBuilder::new(&self.grant, &self.table_name);
-        let grants_sql = grant_builder.generate_sql(schema, dbc, opt)?;
+        let grant_builder = crate::grant::GrantBuilder::new(&self.grant, &self.table_name).column_update(self.label_guarded());
+        let mut grants_sql = grant_builder.generate_sql(schema, dbc, opt)?;
+        // [colenc] the envelope CHECKs, and UPDATE of the labels the label admin's alone
+        grants_sql.push_str(&self.encryption_sql(schema));
         let (indexes_after, grants_after) = state(dbc);
         changes.indexes = changed(&indexes_before, &indexes_after);
         changes.grants = changed(&grants_before, &grants_after);

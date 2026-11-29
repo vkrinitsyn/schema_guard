@@ -9,6 +9,8 @@ use crate::MigrationOptions;
 pub struct GrantBuilder<'a> {
     grants: &'a Vec<YGrant>,
     table_name: String,
+    /// [colenc] the grantees whose UPDATE is granted by column (`Table::encryption_sql`), not on the table
+    column_update: std::collections::HashSet<String>,
 }
 
 impl<'a> GrantBuilder<'a> {
@@ -16,7 +18,14 @@ impl<'a> GrantBuilder<'a> {
         GrantBuilder {
             grants,
             table_name: table_name.to_string(),
+            column_update: Default::default(),
         }
+    }
+
+    /// [colenc] these grantees' UPDATE is granted by column: a table's UPDATE of theirs is revoked
+    pub fn column_update(mut self, grantees: std::collections::HashSet<String>) -> Self {
+        self.column_update = grantees;
+        self
     }
 
     /// Generate GRANT/REVOKE SQL statements and update dbc with grants
@@ -80,6 +89,12 @@ impl<'a> GrantBuilder<'a> {
             }
         }
 
+        // [colenc] the label-guarded grantees' UPDATE goes by column
+        for g in &self.column_update {
+            if let Some(p) = desired_grants.get_mut(g) {
+                p.remove("UPDATE");
+            }
+        }
         // Compare and generate REVOKE/GRANT statements
         for (grantee, desired_privs) in &desired_grants {
             let existing = existing_grants.get(grantee);
