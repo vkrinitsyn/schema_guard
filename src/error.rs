@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [pg] What a deploy failed on, and Postgres's errors in full.
 //!
 //! A deploy runs statements Postgres may refuse. The `_pg` functions -

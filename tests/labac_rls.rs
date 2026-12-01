@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [security] A table's security declaration against a real server: the SQL
 //! part, the registry and the RLS policies made once; rows as a person's claims say - by the
 //! table's owner, not a superuser. A throwaway cluster (common.rs). Since labac:sql:6 the claims are

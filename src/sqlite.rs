@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [sqlite] SQLite (feature `sqlite`): its catalog read into the schema's model,
 //! and a YAML schema deployed to it through the driver: turso, the embedded SQLite yt-lite uses,
 //! async. A connection that attaches databases is built with

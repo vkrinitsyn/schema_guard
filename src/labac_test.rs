@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [security] the declaration read and checked, the file linked and checked, the paths resolved, the
 //! SQL made of it against what a database has
 use super::*;

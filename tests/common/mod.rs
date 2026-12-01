@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [pg] A throwaway cluster for the tests that need a real server: made with the newest
 //! PostgreSQL installed (/usr/lib/postgresql/<ver>/bin, or PG_BIN), and reached on its
 //! unix socket only. Without one a test says so and passes.

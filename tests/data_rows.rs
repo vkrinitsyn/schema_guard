@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [data] The rows a table's `data` holds, against a real server: a value is text, whatever
 //! it holds. A throwaway cluster (common.rs)
 

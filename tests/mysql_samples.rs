@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [mysql] The samples of this crate (tests/*.yaml, PostgreSQL's schemas) applied to a live MySQL:
 //! each mapped by the built-in postgres-mysql mapping, deployed, read back, applied a second time
 //! with nothing to do, and written to. It needs a server, so it is ignored unless asked for:

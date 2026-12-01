@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [mysql] The plan, from a schema and the tables MySQL has, with no server: what is made, what is
 //! changed in place, what is refused. A live server's run is tests/mysql_samples.rs (SG_MYSQL_URL).
 use super::*;

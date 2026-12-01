@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! Apache Superset's import bundle for the tables of a schema: the v1 export format
 //! (`version: 1.0.0`, Superset 2.1 and later) - one database, a dataset for each table
 //! with every column and its SQL type, and the `count` metric Superset gives a new

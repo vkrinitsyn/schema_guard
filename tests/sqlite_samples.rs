@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [sqlite] The samples of this crate (tests/*.yaml, PostgreSQL's schemas) applied to SQLite, the
 //! embedded one, turso as yt-lite uses it - PostgreSQL's existing samples to the embedded SQLite, as
 //! part of schema_guard's end-to-end tests: each mapped by the built-in postgres-sqlite

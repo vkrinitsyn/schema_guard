@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [mapping] A schema of one database vendor written as another's: the
 //! compatibility guard, as a declarative mapping from one vendor's YAML to another's, before any
 //! statement runs.

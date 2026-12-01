@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [pg] A statement Postgres refuses, against a real server: a throwaway cluster, made
 //! with the newest PostgreSQL installed (/usr/lib/postgresql/<ver>/bin, or PG_BIN), and
 //! reached on its unix socket only. Without one the tests say so and pass.

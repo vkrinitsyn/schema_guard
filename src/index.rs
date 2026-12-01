@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 use std::collections::{BTreeMap, HashMap};
 
 use crate::column::Column;

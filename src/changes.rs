@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [dry-run] What a dry run hands its callback: the SQL a deploy would run, its
 //! schema.table, and the changes it would make there - as schema_guard decides them,
 //! so a caller's digest reads no SQL back

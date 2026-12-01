@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 // extern crate postgres;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

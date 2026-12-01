@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 // use postgres::Transaction;
 use crate::error::DeployError;
 use serde::Serialize;

@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [mysql] MySQL (feature `mysql`): its catalog (information_schema) read into
 //! the schema's model, and a YAML schema deployed to it through the driver - sqlx's MySQL one,
 //! pure Rust, on tokio; no client library.

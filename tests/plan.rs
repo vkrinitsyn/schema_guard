@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [dry-run] The _plan deploys, against a real server: each table's dry run hands its
 //! callback the table's schema.table and the changes to make there, beside the SQL;
 //! the functions without _plan hand the SQL alone. A throwaway cluster (common.rs)

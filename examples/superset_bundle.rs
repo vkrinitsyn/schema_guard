@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! A YAML schema as the ZIP Apache Superset imports (Datasets, Import):
 //! `cargo run --example superset_bundle -- <schema.yaml> <database name> <sqlalchemy uri> <out.zip>`
 use schema_guard_tokio::superset::{zip, SupersetDatabase};

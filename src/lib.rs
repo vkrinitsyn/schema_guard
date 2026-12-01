@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! SchemaGuard: a PostgreSQL schema declared in YAML, merged into a database.
 //!
 //! The complete tool is Schema Guard Enterprise (`sge`), built on this crate and

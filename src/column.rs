@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 use serde::Serialize;
 use yaml_rust2::Yaml;
 

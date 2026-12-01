@@ -1,3 +1,4 @@
+// Copyright (c) 2024 Vladimir Krinitsyn (DBinvent.com)
 //! [security] Row access declared on a table (the key was `labac` before):
 //! `security: {schemaPath: [dept], alias: dept, softDelete: deleted_at}`. Whether it is deployed, and
 //! how, is the deploy's to say - [`SecurityMode`]: off (the default), lsr or rls.
