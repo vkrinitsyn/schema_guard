@@ -49,6 +49,23 @@ fn yaml(s: &str) -> Yaml {
     YamlLoader::load_from_str(s).unwrap().remove(0)
 }
 
+/// what a deploy of `y` would run on the database now: a dry run, rolled back - said when a
+/// deploy that should have nothing to do has something
+async fn would_run(url: &str, y: &str) -> Vec<String> {
+    let (mut client, conn) = tokio_postgres::connect(url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(async move { let _ = conn.await; });
+    let mut tx = client.transaction().await.unwrap();
+    let seen = std::sync::Mutex::new(Vec::new());
+    let collect = |sql: Vec<String>| -> Result<(), String> {
+        seen.lock().unwrap().extend(sql);
+        Ok(())
+    };
+    schema_guard_tokio::migrate(yaml(y), &mut tx, Some(&collect), "", &schema_guard_tokio::MigrationOptions::default())
+        .await.unwrap();
+    tx.rollback().await.unwrap();
+    seen.into_inner().unwrap()
+}
+
 #[tokio::test]
 async fn postgres_made_changed_in_place_then_nothing_to_do() {
     let Some(pg) = common::Pg::start("e2e") else {
@@ -71,7 +88,8 @@ async fn postgres_made_changed_in_place_then_nothing_to_do() {
     assert_eq!(idx, 1, "the index added");
     let kept: String = c.query_one("SELECT name FROM e2e_items WHERE id = 1", &[]).await.unwrap().get(0);
     assert_eq!(kept, "kept", "the row kept");
-    assert_eq!(schema_guard_tokio::migrate1(yaml(V2), &url).await.unwrap(), 0, "version 2 again: nothing to do");
+    let again = schema_guard_tokio::migrate1(yaml(V2), &url).await.unwrap();
+    assert_eq!(again, 0, "version 2 again: nothing to do - it would run {:?}", would_run(&url, V2).await);
 
     // an encrypted column: bytea, its version column, envelopes only
     schema_guard_tokio::migrate1(yaml(ENC), &url).await.unwrap();
@@ -85,7 +103,8 @@ async fn postgres_made_changed_in_place_then_nothing_to_do() {
     assert!(plain.is_err(), "a plain value is refused");
     c.batch_execute(&format!("INSERT INTO e2e_secrets (id, secret, secret_ver) VALUES (2, '\\x{}00ff'::bytea, 'k1')", schema_guard_tokio::column::ENVELOPE_HEX))
         .await.unwrap();
-    assert_eq!(schema_guard_tokio::migrate1(yaml(ENC), &url).await.unwrap(), 0, "applied again: nothing to do");
+    let again = schema_guard_tokio::migrate1(yaml(ENC), &url).await.unwrap();
+    assert_eq!(again, 0, "applied again: nothing to do - it would run {:?}", would_run(&url, ENC).await);
 }
 
 #[cfg(feature = "sqlite")]
