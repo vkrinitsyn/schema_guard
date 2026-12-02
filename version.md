@@ -1,1 +1,1 @@
-2.6.0 - encrypted columns declared, label columns granted to the admin role only, no key in labac's SQL
+2.6.1 - a deploy that changes nothing counts no change (foreign keys, envelope CHECKs); turso held at 0.9.0-pre.6

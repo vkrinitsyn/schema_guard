@@ -233,13 +233,26 @@ impl Table {
     /// validates it at its end; the
     /// other grantees' UPDATE on the columns but the labels; the label admin's UPDATE on the labels
     pub fn encryption_sql(&self, schema: &str) -> String {
+        self.encryption_sql_except(schema, &std::collections::HashSet::new())
+    }
+
+    /// [colenc] the envelope CHECK's name of an encrypted column
+    fn envelope_name(&self, column: &str) -> String {
+        format!("{}_{}_envelope", self.table_name, column).chars().take(63).collect()
+    }
+
+    /// [colenc] encryption_sql less the envelope CHECKs the table has already (`existing`, their
+    /// names): one already there is no change to make, and none to count
+    pub fn encryption_sql_except(&self, schema: &str, existing: &std::collections::HashSet<String>) -> String {
         let mut out = String::new();
         let t = format!("{}.{}", colenc_ident(schema), colenc_ident(&self.table_name));
         // review 2026-11-26: the table's name inside the regclass literal with its quotes doubled
         let t_lit = t.replace('\'', "''");
         for c in self.columns.list.iter().filter(|c| c.encrypted.is_some()) {
-            let name = format!("{}_{}_envelope", self.table_name, c.name);
-            let name: String = name.chars().take(63).collect();
+            let name = self.envelope_name(&c.name);
+            if existing.contains(&name) {
+                continue;
+            }
             let col = colenc_ident(&c.name);
             // review 2026-11-26: an envelope's whole shape, not its first bytes alone - its key name's
             // length, and room for the nonce and the tag (authenticity is the AEAD's, ytproxy's)
@@ -878,7 +891,17 @@ impl Table {
         let grant_builder = crate::grant::GrantBuilder::new(&self.grant, &self.table_name).column_update(self.label_guarded());
         let mut grants_sql = grant_builder.generate_sql(schema, dbc, opt)?;
         // [colenc] the envelope CHECKs, and UPDATE of the labels the label admin's alone
-        grants_sql.push_str(&self.encryption_sql(schema));
+        // [review 2026-12-02] the envelope CHECKs the table lacks: one there already is no change (each
+        // deploy counted one before, and a plan showed it every time)
+        let mut envelopes = std::collections::HashSet::new();
+        if self.columns.list.iter().any(|c| c.encrypted.is_some()) {
+            let t = format!("{}.{}", colenc_ident(schema), colenc_ident(&self.table_name));
+            for r in db.query("SELECT conname::text FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass($1)", &[&t]).await
+                .map_err(|e| DeployError::from(tr!("loader.catalog", what = "pg_constraint", err = crate::pg_error(&e))))? {
+                envelopes.insert(r.get::<_, String>(0));
+            }
+        }
+        grants_sql.push_str(&self.encryption_sql_except(schema, &envelopes));
         let (indexes_after, grants_after) = state(dbc);
         changes.indexes = changed(&indexes_before, &indexes_after);
         changes.grants = changed(&grants_before, &grants_after);
@@ -1119,7 +1142,9 @@ impl Table {
                     }
                     Ok(exec)
                 } else {
-                    Ok(true)
+                    // [review 2026-12-02] no foreign key to make: nothing changed (true here counted a
+                    // change for every table without one, each deploy - sge took the file as changed)
+                    Ok(false)
                 }
             }
         }

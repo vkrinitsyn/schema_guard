@@ -803,3 +803,18 @@ fn an_encrypted_tables_name_is_quoted_in_its_literal() {
     assert!(sql.contains("conrelid = 'public.\"pe''rson\"'::regclass"), "{sql}");
 }
 
+
+/// [colenc] review 2026-12-02: an envelope CHECK the table has already is left out - no change to
+/// make and none to count - the others, and the label admin's grants, as before
+#[test]
+fn an_envelope_check_already_there_is_no_change() {
+    let y = yaml_rust2::YamlLoader::load_from_str("columns:\n  - column: { name: id, type: bigint, constraint: { primaryKey: true } }\n  - column: { name: a, type: text, encrypted: true }\n  - column: { name: b, type: text, encrypted: true }\n").unwrap();
+    let t = crate::table::Table::new(&y[0], "s", None).unwrap();
+    let all = t.encryption_sql("public");
+    assert!(all.contains("ADD CONSTRAINT s_a_envelope") && all.contains("ADD CONSTRAINT s_b_envelope"), "{all}");
+    let there: std::collections::HashSet<String> = ["s_a_envelope".to_string()].into();
+    let sql = t.encryption_sql_except("public", &there);
+    assert!(!sql.contains("s_a_envelope") && sql.contains("ADD CONSTRAINT s_b_envelope"), "{sql}");
+    let both: std::collections::HashSet<String> = ["s_a_envelope".to_string(), "s_b_envelope".to_string()].into();
+    assert_eq!(t.encryption_sql_except("public", &both), "", "both there: nothing");
+}
