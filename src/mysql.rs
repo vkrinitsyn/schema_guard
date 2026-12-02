@@ -239,7 +239,8 @@ pub(crate) fn norm_type(t: &str) -> String {
 }
 
 /// [mysql] a default compared: an expression's parentheses off, MySQL's names for the date
-/// functions, a literal's quotes off (MySQL keeps it bare)
+/// functions, a literal's quotes off (MySQL keeps it bare), TRUE and FALSE as the 1 and 0 MySQL
+/// keeps for them - a `tinyint(1)` column's `DEFAULT false` was altered again on every deploy
 pub(crate) fn norm_default(d: &str) -> String {
     let mut t = d.trim().to_string();
     while t.starts_with('(') && t.ends_with(')') {
@@ -253,6 +254,8 @@ pub(crate) fn norm_default(d: &str) -> String {
         "current_date" | "current_date()" | "curdate()" => "curdate()".into(),
         "current_time" | "current_time()" | "curtime()" => "curtime()".into(),
         "now()" | "current_timestamp" | "current_timestamp()" => "current_timestamp".into(),
+        "true" => "1".into(),
+        "false" => "0".into(),
         _ => low.replace("now(", "current_timestamp("),
     }
 }

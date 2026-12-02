@@ -103,7 +103,10 @@ async fn postgres_made_changed_in_place_then_nothing_to_do() {
     assert_eq!(ver, 1, "its version column made");
     let plain = c.batch_execute("INSERT INTO e2e_secrets (id, secret) VALUES (1, convert_to('plain', 'UTF8'))").await;
     assert!(plain.is_err(), "a plain value is refused");
-    c.batch_execute(&format!("INSERT INTO e2e_secrets (id, secret, secret_ver) VALUES (2, '\\x{}00ff'::bytea, 'k1')", schema_guard_tokio::column::ENVELOPE_HEX))
+    // an envelope's shape, as the CHECK takes it (Table::encryption_sql): YTE1, its key name's length,
+    // the key name, then the nonce and the tag - 33 bytes and the key name's at least
+    let envelope = format!("{}02{}{}", schema_guard_tokio::column::ENVELOPE_HEX, "6b31", "00".repeat(32));
+    c.batch_execute(&format!("INSERT INTO e2e_secrets (id, secret, secret_ver) VALUES (2, '\\x{}'::bytea, 'k1')", envelope))
         .await.unwrap();
     let planned = would_run(&url, ENC).await;
     let again = schema_guard_tokio::migrate1(yaml(ENC), &url).await.unwrap();

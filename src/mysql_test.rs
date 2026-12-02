@@ -98,7 +98,8 @@ fn types_and_defaults_compare_as_mysql_keeps_them() {
         assert_eq!(norm_type(a), b, "{}", a);
     }
     for (a, b) in [("(CURRENT_DATE)", "curdate()"), ("curdate()", "curdate()"), ("'x'", "x"), ("'it''s'", "it's"),
-                   ("CURRENT_TIMESTAMP(6)", "current_timestamp(6)"), ("now(6)", "current_timestamp(6)"), ("(uuid())", "uuid()")] {
+                   ("CURRENT_TIMESTAMP(6)", "current_timestamp(6)"), ("now(6)", "current_timestamp(6)"), ("(uuid())", "uuid()"),
+                   ("false", "0"), ("TRUE", "1"), ("(false)", "0"), ("0", "0"), ("'false'", "false")] {
         assert_eq!(norm_default(a), b, "{}", a);
     }
 }
