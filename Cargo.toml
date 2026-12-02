@@ -82,3 +82,8 @@ required-features = ["sqlite"]
 [[test]]
 name = "mysql_samples"
 required-features = ["mysql"]
+
+# [e2e] one schema's life on PostgreSQL, SQLite and MySQL (.github/workflows/e2e.yml)
+[[test]]
+name = "e2e_evolve"
+required-features = ["postgres"]

@@ -1,0 +1,60 @@
+name: e2e
+
+# [e2e] End to end, on real databases: every test with every database's feature - PostgreSQL on
+# throwaway clusters of its own (tests/common), SQLite on turso, MySQL on the service below - and
+# the live MySQL tests ci.yml cannot run (tests/mysql_samples.rs, ignored without a server): each
+# sample schema deployed to MySQL, read back, applied again with nothing to do. tests/e2e_evolve.rs
+# is one schema's life on each database: made, changed in place (a column added, a type widened,
+# an index), then nothing to do; and an encrypted column on PostgreSQL.
+#
+# One line coverage of it all, every feature counted. The gate starts at ci.yml's 71% of the
+# lines, to be raised to what this measures.
+on:
+  push:
+    branches-ignore: ["dependabot/**"]   # their pull request runs it
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "40 8 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: sg
+          MYSQL_DATABASE: sg_test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -psg" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      SG_MYSQL_URL: mysql://root:sg@127.0.0.1:3306/sg_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # the PostgreSQL binaries: each live PostgreSQL test makes a cluster of its own with initdb
+      - run: sudo apt-get update && sudo apt-get install -y postgresql
+      # one step, so the coverage environment holds from the tests to the report
+      - name: the tests on PostgreSQL, SQLite and MySQL, built for coverage
+        run: |
+          source <(cargo llvm-cov show-env --export-prefix)
+          cargo llvm-cov clean --workspace
+          cargo test --features slog,sqlite,mysql --no-fail-fast
+          cargo test --features slog,sqlite,mysql --test mysql_samples --no-fail-fast -- --ignored
+          cargo llvm-cov report --lcov --output-path lcov-e2e.info
+          cargo llvm-cov report --summary-only | tail -3
+      - name: coverage check, 71% of the lines
+        run: |
+          source <(cargo llvm-cov show-env --export-prefix)
+          cargo llvm-cov report --summary-only --fail-under-lines 71 | tail -1
