@@ -38,7 +38,7 @@ turso = { version = "=0.9.0-pre.6", optional = true }
 turso_core = { version = "=0.9.0-pre.6", optional = true, default-features = false }
 turso_sdk_kit = { version = "=0.9.0-pre.6", optional = true, default-features = false }
 turso_sdk_kit_macros = { version = "=0.9.0-pre.6", optional = true, default-features = false }
-turso_parser = { version = "=0.9.0-pre.6", optional = true, default-features = false }
+turso_parser = { version = "=0.9.0-pre.8", optional = true, default-features = false }
 turso_ext = { version = "=0.9.0-pre.6", optional = true, default-features = false }
 turso_macros = { version = "=0.9.0-pre.6", optional = true, default-features = false }
 # [mysql] MySQL through sqlx (its MySQL driver, pure Rust, on tokio): no client library. 0.9 with TLS
