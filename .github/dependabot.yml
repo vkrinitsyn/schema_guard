@@ -11,6 +11,10 @@ updates:
     # one pull request for the minor and patch updates of a week; a major update
     # comes on its own
     groups:
+      # turso and its own crates in one pull request: Cargo.toml holds them at one
+      # version, and one bumped alone does not build
+      turso:
+        patterns: ["turso*"]
       minor-and-patch:
         update-types: [minor, patch]
   # schema_guard_tokio
@@ -23,6 +27,10 @@ updates:
     # one pull request for the minor and patch updates of a week; a major update
     # comes on its own
     groups:
+      # turso and its own crates in one pull request: Cargo.toml holds them at one
+      # version, and one bumped alone does not build
+      turso:
+        patterns: ["turso*"]
       minor-and-patch:
         update-types: [minor, patch]
   # the actions .github/workflows runs (audit.yml: cargo audit and cargo geiger)

@@ -1,1 +1,1 @@
-2.6.1 - a deploy that changes nothing counts no change (foreign keys, envelope CHECKs); turso held at 0.9.0-pre.6
+2.6.2 - turso and all its crates at 0.9.0-pre.8 together (one bumped alone did not build); they update as one group
