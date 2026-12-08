@@ -35,7 +35,7 @@ turso = { version = "=0.9.0-pre.6", optional = true }
 # [sqlite] turso's own crates held at its version: turso 0.9.0-pre.6 takes them as ^0.9.0-pre.6, and
 # their 0.9.0-pre.7 does not build under it (TursoError::Mismatch, turso_parser::ast gone). This
 # crate keeps no Cargo.lock, so a fresh build - CI's - would take pre.7
-turso_core = { version = "=0.9.0-pre.6", optional = true, default-features = false }
+turso_core = { version = "=0.9.0-pre.8", optional = true, default-features = false }
 turso_sdk_kit = { version = "=0.9.0-pre.6", optional = true, default-features = false }
 turso_sdk_kit_macros = { version = "=0.9.0-pre.6", optional = true, default-features = false }
 turso_parser = { version = "=0.9.0-pre.6", optional = true, default-features = false }
