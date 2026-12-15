@@ -1,1 +1,1 @@
-2.6.2 - turso and all its crates at 0.9.0-pre.8 together (one bumped alone did not build); they update as one group
+2.6.3 - turso and all its crates raised to 0.9.0-pre.9 together
