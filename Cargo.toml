@@ -36,7 +36,7 @@ turso = { version = "=0.9.0-pre.8", optional = true }
 # one bumped alone does not build (pre.6 with turso_core pre.8: two turso_ast::Cmd types). This
 # crate keeps no Cargo.lock, so a fresh build - CI's - would take the newest
 turso_core = { version = "=0.9.0-pre.8", optional = true, default-features = false }
-turso_sdk_kit = { version = "=0.9.0-pre.8", optional = true, default-features = false }
+turso_sdk_kit = { version = "=0.9.0-pre.9", optional = true, default-features = false }
 turso_sdk_kit_macros = { version = "=0.9.0-pre.8", optional = true, default-features = false }
 turso_parser = { version = "=0.9.0-pre.8", optional = true, default-features = false }
 turso_ext = { version = "=0.9.0-pre.8", optional = true, default-features = false }
