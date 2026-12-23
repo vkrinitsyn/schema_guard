@@ -73,7 +73,7 @@ files atomically, open the transaction yourself and call `migrate`.
 
 ### SQLite (`src/sqlite.rs`, feature `sqlite`)
 
-Through turso (`=0.9.0-pre.5`), the embedded SQLite yt-lite uses (owner, 2026-11-19): async, on a
+Through turso (`=0.9.0-pre.10`), the embedded SQLite yt-lite uses (owner, 2026-11-19): async, on a
 `turso::Connection`; a connection that attaches databases is built with `experimental_attach(true)`.
 An index, trigger or view made again in an attached database is qualified with it.
 
